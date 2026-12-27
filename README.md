@@ -1,4 +1,4 @@
-# StreamHub
+# Aquarius
 
 A high-concurrency short-video feed backend, modeled on apps like TikTok/Douyin. It covers the following feed, the recommendation feed, like counting, video detail caching, and video upload with transcoding.
 
@@ -23,6 +23,8 @@ flowchart LR
     W --> R
     W --> DB
 ```
+
+The project was called StreamHub before, so the Maven modules and packages still use the `streamhub` prefix.
 
 A modular monolith (one Maven module per domain) plus two separately deployed async services. Business modules never call each other directly: they share events, Redis key builders and read-only query interfaces in `streamhub-common`.
 
