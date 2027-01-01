@@ -1,10 +1,14 @@
 # Aquarius
 
+[![CI](https://github.com/cqftx001/Aquarius/actions/workflows/ci.yml/badge.svg)](https://github.com/cqftx001/Aquarius/actions/workflows/ci.yml)
+
 A high-concurrency short-video feed backend, modeled on apps like TikTok/Douyin. It covers the following feed, the recommendation feed, like counting, video detail caching, and video upload with transcoding.
 
-Each core feature was load-tested against a baseline with k6, and the fault-tolerance paths were tested with fault injection (killing consumers, stopping Kafka, injecting latency).
+Four of the five core features were measured: the following feed, the recommendation feed and likes with k6 against a comparison run, and the video detail cache by counting database queries. Recommendations and likes were also tested with fault injection (injected latency, a killed consumer, a stopped Kafka). Upload and transcoding were not load-tested.
 
 **Tech stack:** Java 21, Spring Boot 4, MyBatis-Plus, MySQL 8, Redis 7 Cluster (3 primaries + 3 replicas), Redisson, Caffeine, Kafka, S3-compatible object storage, FFmpeg, Micrometer + Prometheus + Grafana, k6, Docker Compose. A small React + TypeScript front end is included for demos.
+
+![A video in the demo front end, with likes, comments and favorites](docs/demo.jpg)
 
 ## Architecture
 
@@ -24,7 +28,7 @@ flowchart LR
     W --> DB
 ```
 
-The project was called StreamHub before, so the Maven modules and packages still use the `streamhub` prefix.
+The project was called StreamHub before, so the Maven modules and packages still use the `streamhub` prefix, and the demo front end still shows the old name.
 
 A modular monolith (one Maven module per domain) plus two separately deployed async services. Business modules never call each other directly: they share events, Redis key builders and read-only query interfaces in `streamhub-common`.
 
@@ -45,10 +49,10 @@ A modular monolith (one Maven module per domain) plus two separately deployed as
 
 ### 1. Following feed: hybrid push / pull
 
-- Regular creators push new videos into followers' inboxes (Redis ZSET). Creators whose follower count passes a threshold switch to pull mode, and readers merge those creators' outboxes at read time.
+- Regular creators push new videos into followers' inboxes (Redis ZSET). Creators whose follower count reaches a threshold (`streamhub.feed.fanout-threshold`, 10,000 by default) switch to pull mode, and readers merge those creators' outboxes at read time.
 - The switch is one way only. The pull list is written before the mode changes, so no post is lost during the switch.
 - Reads merge the inbox and several outboxes with a composite cursor (`publish time : video id`) for stable paging.
-- **Measured:** one post from a 5,000-follower creator took 5,001 feed writes to Redis in pure push mode (1 outbox + 5,000 inboxes) and 1 in hybrid mode (outbox only).
+- **Measured:** one post from a 5,000-follower creator took 5,001 feed writes to Redis in pure push mode (1 outbox + 5,000 inboxes) and 1 in hybrid mode (outbox only). The hybrid run used a threshold of 2,000, so this creator was in pull mode; with the default of 10,000 they would still be pushed.
 
 ### 2. Recommendation feed: parallel recall with degradation
 
@@ -85,7 +89,7 @@ Data set (fixed seed): 10,000 users, one creator with 5,000 followers, 200 regul
 
 | # | Feature | Experiment | Result |
 |---|---|---|---|
-| 1 | Following feed | One post from the 5,000-follower creator | Feed writes to Redis: 5,001 (push) vs 1 (hybrid)¹ |
+| 1 | Following feed | One post from the 5,000-follower creator (hybrid threshold 2,000) | Feed writes to Redis: 5,001 (push) vs 1 (hybrid)¹ |
 | 2 | Recommendation | +500 ms latency on one pool, 1 min | p50 43.2 ms with degradation vs 521.3 ms without |
 | 3 | Likes | Consumer `kill -9`, then a 30 s Kafka outage | Redis and MySQL converged to the same count and user set ([details](#experiment-3-write-behind-consistency-and-fault-recovery)) |
 | 4 | Video details | 5,000 missing IDs / 100 concurrent cold reads | 0 / 1 detail queries |
@@ -147,7 +151,7 @@ Reconciliation ran every minute and skipped likes changed within the last minute
 
 ## Run locally
 
-Requires JDK 21, Maven 3.9+ and Docker.
+Requires JDK 21, Maven 3.9+ and Docker, and `ffmpeg` with `ffprobe` for transcoding.
 
 ```bash
 # Start MySQL, Redis Cluster (ports 7001-7006), Kafka, object storage, Prometheus, Grafana
@@ -156,7 +160,11 @@ docker compose up -d
 # Build and run all tests
 mvn verify
 
-# Start the three services
+# Object storage: credentials for the services, and a bucket (once per new volume)
+export AWS_ACCESS_KEY_ID=streamhub AWS_SECRET_ACCESS_KEY=streamhub-secret AWS_REGION=us-east-1
+curl --aws-sigv4 "aws:amz:us-east-1:s3" --user streamhub:streamhub-secret -X PUT http://localhost:9000/streamhub
+
+# Start the three services, each in its own terminal with the variables above
 java -jar streamhub-api/target/streamhub-api-0.1.0-SNAPSHOT.jar
 java -jar streamhub-worker/target/streamhub-worker-0.1.0-SNAPSHOT.jar
 java -jar streamhub-transcoder/target/streamhub-transcoder-0.1.0-SNAPSHOT.jar
